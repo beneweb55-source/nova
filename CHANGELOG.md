@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 - NOVA port based on VODKA v0.6.3
+## 0.7.0 - First NOVA release based on VODKA v0.6.3
 
 ### NOVA
 - Rebranded the VODKA-derived runtime and launcher as NOVA, with separate app-data paths and release artifacts.
