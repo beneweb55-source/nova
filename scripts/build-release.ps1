@@ -124,11 +124,11 @@ function Get-LauncherVersion([string]$Path) {
 # A null process value must remove the variable. .NET's overload binding from
 # PowerShell turns SetEnvironmentVariable(name, $null, Process) into an empty
 # string, which Cargo parses as an invalid profile value.
-function Set-ProcessEnvironment([string]$Name, [AllowNull()][string]$Value) {
+function Set-ProcessEnvironment([string]$Name, [AllowNull()][object]$Value) {
     if ($null -eq $Value) {
         Remove-Item -LiteralPath "Env:\$Name" -ErrorAction SilentlyContinue
     } else {
-        [Environment]::SetEnvironmentVariable($Name, $Value, 'Process')
+        [Environment]::SetEnvironmentVariable($Name, [string]$Value, 'Process')
     }
 }
 
