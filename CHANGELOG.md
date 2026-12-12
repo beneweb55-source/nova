@@ -1,13 +1,27 @@
 # Changelog
 
-## 0.6.3 - First menu input and reflections
+## 0.1.0 - NOVA port based on VODKA v0.6.3
+
+### NOVA
+- Rebranded the VODKA-derived runtime and launcher as NOVA, with separate app-data paths and release artifacts.
+- Disabled upstream VODKA auto-updates. NOVA self-updates require NOVA_GITHUB_REPOSITORY=owner/repository at build time.
+- Added an independent NOVA Releases updater with startup and six-hour checks, SHA-256 verification, and user-confirmed installation.
+- Added the Vice City night palette and a new NOVA sunset monogram for the launcher and Windows app icon.
+- Added a tagged-release workflow that builds NOVA with its own GitHub repository as the update source.
+- No NOVA performance results are claimed until they are benchmarked against a recorded baseline.
+- Initial NOVA personal-port baseline derived from VODKA commit f6e2b6c.
+- Renamed the runtime, launcher package, installer, archive, and Windows app identity.
+
+### Upstream VODKA v0.6.3
 
 - Fixed the first menu ignoring keyboard, mouse and controller input during startup compilation on supported builds. Thanks to the players who reported this in #756 and #781.
 - Loading still waits for queued graphics work before gameplay. Unsupported builds retain the earlier startup check.
 - Restored 16-pixel alignment for scaled DLSS to address lines on reflective surfaces (#807). At 3440×1440, Balanced now uses 2000×832 again. Native DLAA stays at the selected resolution.
 - The shader pack is unchanged. Shader translation cache invalidation is 0%.
 
-## 0.6.2 - Smoother aiming, Series S DLAA and Arabic support
+## Upstream VODKA history
+
+### VODKA v0.6.2 - Smoother aiming, Series S DLAA and Arabic support
 
 ### Smoother camera zoom
 - Fixed a recurring hitch when zooming in to aim. The game now reuses recently decoded textures and avoids making rendering threads wait on unrelated texture updates.

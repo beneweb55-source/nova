@@ -1,0 +1,64 @@
+name: Propose VODKA upstream sync
+
+on:
+  schedule:
+    - cron: "17 8 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  propose-sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out NOVA history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Propose upstream changes as a pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+
+          base="$(gh repo view "$GH_REPO" --json defaultBranchRef --jq '.defaultBranchRef.name')"
+          if [[ -z "$base" ]]; then
+            echo "Could not resolve the NOVA default branch."
+            exit 1
+          fi
+
+          open_syncs="$(gh pr list --repo "$GH_REPO" --base "$base" --state open --json title --jq '[.[] | select(.title | startswith("[Upstream sync]"))] | length')"
+          if [[ "$open_syncs" != "0" ]]; then
+            echo "An upstream sync PR is already open; review it before proposing another."
+            exit 0
+          fi
+
+          git remote add upstream https://github.com/skuza-oss/vodka.git
+          git fetch --no-tags upstream "+refs/heads/main:refs/remotes/upstream/main"
+          git fetch origin "+refs/heads/$base:refs/remotes/origin/$base"
+
+          if git merge-base --is-ancestor upstream/main "origin/$base"; then
+            echo "The NOVA default branch already contains the current VODKA main history."
+            exit 0
+          fi
+
+          branch="sync/vodka-$RUN_ID"
+          git switch --create "$branch" "origin/$base"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git merge --no-ff --no-edit upstream/main
+          git push origin "$branch"
+
+          upstream_sha="$(git rev-parse --short upstream/main)"
+          body="This pull request proposes a reviewable sync from [skuza-oss/vodka](https://github.com/skuza-oss/vodka), through \`main\` at \`$upstream_sha\`.
+
+          The workflow never updates the NOVA default branch. It stops without pushing if Git reports merge conflicts, and it will not open another sync while one is waiting for review.
+
+          Review the complete diff and run the project checks before merging."
+          gh pr create --repo "$GH_REPO" --base "$base" --head "$branch" \
+            --title "[Upstream sync] VODKA $upstream_sha" --body "$body"

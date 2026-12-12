@@ -1,12 +1,12 @@
 <#
 .SYNOPSIS
-Builds and packages the portable Windows x64 release (vodka.exe and vodka-launcher.exe).
+Builds and packages the portable Windows x64 release (nova.exe and nova-launcher.exe).
 .DESCRIPTION
 Both programs are built from the current checkout with a fresh build ID (commit + time) that is
 compiled into them (apps/larp/build.rs, launcher/src-tauri/build.rs). Before and after zipping,
 the script checks that both executables carry that ID, so an executable left over from an
 earlier build or another target folder can never be packaged (v0.4.14 shipped a stale
-vodka.exe that way). It also refuses a checkout with uncommitted changes and versions that
+nova.exe that way). It also refuses a checkout with uncommitted changes and versions that
 disagree between the launcher manifests and CHANGELOG.md.
 .PARAMETER TargetDir
 Cargo output directory. Defaults to CARGO_TARGET_DIR, then the checkout's target directory.
@@ -16,14 +16,18 @@ Packages existing builds. Both must carry a build ID of the current commit, from
 of this script.
 .PARAMETER SkipInstaller
 Builds only the portable package and removes any previous installer from dist.
+.PARAMETER PackageName
+Portable package directory and archive name without an extension. Defaults to nova-win64.
 .PARAMETER AllowDirty
 Packages a checkout with uncommitted changes, including untracked files (test builds only).
 .EXAMPLE
-.\scripts\build-release.ps1 -TargetDir F:\DevCaches\vodka-fat
+.\scripts\build-release.ps1 -TargetDir F:\DevCaches\nova-release
 #>
 [CmdletBinding()]
 param(
     [string]$TargetDir = $env:CARGO_TARGET_DIR,
+    [string]$UpdateRepository = $env:NOVA_GITHUB_REPOSITORY,
+    [string]$PackageName = 'nova-win64',
     [switch]$SkipBuild,
     [switch]$SkipInstaller,
     [switch]$AllowDirty,
@@ -35,6 +39,16 @@ if ($Help) {
     Get-Help $PSCommandPath -Detailed
     return
 }
+if ($PackageName -notmatch '^[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,62}[A-Za-z0-9])?$' -or $PackageName.Contains('..')) {
+    throw 'PackageName must be a simple file name of up to 64 letters, numbers, dots, underscores, or hyphens.'
+}
+if ($UpdateRepository) {
+    if ($UpdateRepository -notmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' -or
+        $UpdateRepository -match '(^|/)\.{1,2}(/|$)') {
+        throw 'UpdateRepository must be a GitHub owner/repository pair.'
+    }
+}
+
 
 function Find-Dxc {
     if ($env:DXC) {
@@ -81,10 +95,10 @@ function Find-Makensis {
     throw 'NSIS makensis.exe could not be found. Install NSIS, set MAKENSIS, or pass -SkipInstaller.'
 }
 
-# The build IDs (`VODKA-BUILD-ID:<commit12>-<yyyyMMddHHmmss>;`) found in an executable's bytes.
+# The build IDs (`NOVA-BUILD-ID:<commit12>-<yyyyMMddHHmmss>;`) found in an executable's bytes.
 function Get-BuildIds([byte[]]$Bytes) {
     $text = [Text.Encoding]::GetEncoding(28591).GetString($Bytes)
-    @([regex]::Matches($text, 'VODKA-BUILD-ID:([0-9a-f]{12}-\d{14});') | ForEach-Object { $_.Groups[1].Value } |
+    @([regex]::Matches($text, 'NOVA-BUILD-ID:([0-9a-f]{12}-\d{14});') | ForEach-Object { $_.Groups[1].Value } |
         Select-Object -Unique)
 }
 
@@ -100,19 +114,33 @@ function Assert-BuildId([string]$Name, [byte[]]$Bytes, [string]$Expected) {
 # Read only the launcher's [package] or [[package]] table, never a dependency's version.
 function Get-LauncherVersion([string]$Path) {
     $packages = @((Get-Content -LiteralPath $Path -Raw) -csplit '(?m)^(?=\[)' |
-        Where-Object { $_ -cmatch '^(?:\[package\]|\[\[package\]\])\s' -and $_ -cmatch '(?m)^name\s*=\s*"larp-launcher"\s*$' })
+        Where-Object { $_ -cmatch '^(?:\[package\]|\[\[package\]\])\s' -and $_ -cmatch '(?m)^name\s*=\s*"nova-launcher"\s*$' })
     if ($packages.Count -ne 1 -or $packages[0] -cnotmatch '(?m)^version\s*=\s*"([^"]+)"\s*$') {
-        throw "Expected one larp-launcher package with a version in '$Path'."
+        throw "Expected one nova-launcher package with a version in '$Path'."
     }
     $Matches[1]
+}
+
+# A null process value must remove the variable. .NET's overload binding from
+# PowerShell turns SetEnvironmentVariable(name, $null, Process) into an empty
+# string, which Cargo parses as an invalid profile value.
+function Set-ProcessEnvironment([string]$Name, [AllowNull()][string]$Value) {
+    if ($null -eq $Value) {
+        Remove-Item -LiteralPath "Env:\$Name" -ErrorAction SilentlyContinue
+    } else {
+        [Environment]::SetEnvironmentVariable($Name, $Value, 'Process')
+    }
 }
 
 # Runs a native command in a folder with extra environment variables, restoring them after.
 function Invoke-Build([string]$Dir, [hashtable]$Env, [scriptblock]$Command) {
     $previous = @{}
     foreach ($name in $Env.Keys) {
-        $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
-        [Environment]::SetEnvironmentVariable($name, $Env[$name], 'Process')
+        $value = [Environment]::GetEnvironmentVariable($name, 'Process')
+        # An empty inherited Cargo profile variable is invalid. Treat it like
+        # an unset variable when restoring the caller's environment.
+        $previous[$name] = if ([string]::IsNullOrEmpty($value)) { $null } else { $value }
+        Set-ProcessEnvironment $name $Env[$name]
     }
     Push-Location -LiteralPath $Dir
     # cargo and pnpm report progress on stderr; with output redirected, Windows PowerShell
@@ -124,7 +152,7 @@ function Invoke-Build([string]$Dir, [hashtable]$Env, [scriptblock]$Command) {
     } finally {
         Pop-Location
         foreach ($name in $previous.Keys) {
-            [Environment]::SetEnvironmentVariable($name, $previous[$name], 'Process')
+            Set-ProcessEnvironment $name $previous[$name]
         }
     }
 }
@@ -163,8 +191,8 @@ if ($version -notmatch '^\d+\.\d+\.\d+$' -or $mismatches.Count) {
     throw "Versions disagree: $(($versions.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join ', ')."
 }
 
-$exe = Join-Path $TargetDir "$targetTriple\release\vodka.exe"
-$launcherExe = Join-Path $launcherTargetDir 'release\larp-launcher.exe'
+$exe = Join-Path $TargetDir "$targetTriple\release\nova.exe"
+$launcherExe = Join-Path $launcherTargetDir 'release\nova-launcher.exe'
 
 if ($SkipBuild) {
     foreach ($path in @($exe, $launcherExe)) {
@@ -208,7 +236,7 @@ if ($SkipBuild) {
     Invoke-Build $launcherDir @{ COREPACK_ENABLE_AUTO_PIN = '0' } { & $pnpm[0] @pnpmArgs install --frozen-lockfile }
     Invoke-Build $launcherDir @{ COREPACK_ENABLE_AUTO_PIN = '0' } { & $pnpm[0] @pnpmArgs run build }
 
-    # vodka.exe: fat LTO and one codegen unit, as the published builds are.
+    # nova.exe: fat LTO and one codegen unit, as the published builds are.
     Invoke-Build $repo @{
         DXC = $dxc
         RUSTFLAGS = '-C target-cpu=x86-64-v3'
@@ -216,7 +244,7 @@ if ($SkipBuild) {
         CARGO_TARGET_DIR = $TargetDir
         CARGO_PROFILE_RELEASE_LTO = 'fat'
         CARGO_PROFILE_RELEASE_CODEGEN_UNITS = '1'
-        VODKA_BUILD_ID = $buildId
+        NOVA_BUILD_ID = $buildId
     } { cargo build --release --locked -p larp --target $targetTriple }
 
     # Embed the web UI built above.
@@ -224,12 +252,13 @@ if ($SkipBuild) {
         RUSTFLAGS = $null
         CARGO_ENCODED_RUSTFLAGS = $null
         CARGO_TARGET_DIR = $launcherTargetDir
-        VODKA_BUILD_ID = $buildId
+        NOVA_BUILD_ID = $buildId
+        NOVA_GITHUB_REPOSITORY = $UpdateRepository
     } { cargo build --release --locked }
 }
 
-Assert-BuildId 'vodka.exe' ([IO.File]::ReadAllBytes($exe)) $buildId
-Assert-BuildId 'vodka-launcher.exe' ([IO.File]::ReadAllBytes($launcherExe)) $buildId
+Assert-BuildId 'nova.exe' ([IO.File]::ReadAllBytes($exe)) $buildId
+Assert-BuildId 'nova-launcher.exe' ([IO.File]::ReadAllBytes($launcherExe)) $buildId
 
 # build.rs writes shader output below the checkout, independent of CARGO_TARGET_DIR.
 $shaderSource = Join-Path $repo 'shaders\replace'
@@ -281,9 +310,10 @@ $shaderFiles = foreach ($source in $sources) {
 }
 
 
-$package = 'vodka-win64'
+$package = $PackageName
 $zipName = "$package.zip"
-$setupName = 'VODKA-Setup.exe'
+$setupName = 'NOVA-Setup.exe'
+$sumsName = if ($PackageName -ceq 'nova-win64') { 'SHA256SUMS.txt' } else { "$package-SHA256SUMS.txt" }
 $dist = Join-Path $repo 'dist'
 $release = Join-Path $dist $package
 $stage = Join-Path $dist ('.release-' + [guid]::NewGuid().ToString('N') + '.part')
@@ -291,7 +321,7 @@ $payload = Join-Path $stage $package
 $backup = Join-Path $stage 'previous'
 $makensis = if (-not $SkipInstaller) { Find-Makensis } else { $null }
 
-$rootFiles = @('vodka.exe', 'vodka-launcher.exe', 'LICENSE', 'README.md', 'CHANGELOG.md')
+$rootFiles = @('nova.exe', 'nova-launcher.exe', 'LICENSE', 'README.md', 'CHANGELOG.md')
 $subfolders = @{
     'scripts' = '^get-runtimes\.ps1$'
     'licenses' = '^(D3D12MA-(LICENSE|NOTICES)|VI-Ultrawide-CREDITS)\.txt$'
@@ -336,8 +366,8 @@ try {
     foreach ($folder in $subfolders.Keys) {
         New-Item -ItemType Directory -Path (Join-Path $payload $folder) | Out-Null
     }
-    Copy-Item -LiteralPath $exe -Destination (Join-Path $payload 'vodka.exe')
-    Copy-Item -LiteralPath $launcherExe -Destination (Join-Path $payload 'vodka-launcher.exe')
+    Copy-Item -LiteralPath $exe -Destination (Join-Path $payload 'nova.exe')
+    Copy-Item -LiteralPath $launcherExe -Destination (Join-Path $payload 'nova-launcher.exe')
     foreach ($name in $copies.Keys) {
         Copy-Item -LiteralPath (Join-Path $repo $copies[$name]) -Destination (Join-Path $payload $name)
     }
@@ -348,7 +378,7 @@ try {
     Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $zip = Join-Path $stage $zipName
-    $entryNames = @('vodka.exe', 'vodka-launcher.exe') + @($copies.Keys) +
+    $entryNames = @('nova.exe', 'nova-launcher.exe') + @($copies.Keys) +
         @($shaderFiles | ForEach-Object { "shader-replace/$($_.Name)" })
     $archive = [IO.Compression.ZipFile]::Open($zip, [IO.Compression.ZipArchiveMode]::Create)
     try {
@@ -367,7 +397,7 @@ try {
         foreach ($entry in $archive.Entries) { $entries[$entry.FullName] = $entry }
         $missing = @($entryNames | Where-Object { -not $entries.ContainsKey($_) })
         if ($missing) { throw "The zip is missing: $($missing -join ', ')." }
-        foreach ($name in @('vodka.exe', 'vodka-launcher.exe')) {
+        foreach ($name in @('nova.exe', 'nova-launcher.exe')) {
             $memory = New-Object IO.MemoryStream
             $stream = $entries[$name].Open()
             try { $stream.CopyTo($memory) } finally { $stream.Dispose() }
@@ -383,7 +413,7 @@ try {
 
     $setup = $null
     if ($makensis) {
-        $nsi = Join-Path $PSScriptRoot 'vodka-setup.nsi'
+        $nsi = Join-Path $PSScriptRoot 'nova-setup.nsi'
         $icon = Join-Path $launcherDir 'src-tauri\icons\icon.ico'
         $setup = Join-Path $stage $setupName
         # Derive the uninstaller from the ZIP allowlist. User scripts and
@@ -406,7 +436,7 @@ try {
         $sumLines.Add("$setupHash  $setupName")
     }
 
-    $sums = Join-Path $stage 'SHA256SUMS.txt'
+    $sums = Join-Path $stage $sumsName
     Set-Content -LiteralPath $sums -Value $sumLines -Encoding ascii
 
     if (Test-Path -LiteralPath $release) { [IO.Directory]::Move($release, $backup) }
@@ -423,7 +453,7 @@ try {
     if ($setup) {
         Move-Item -LiteralPath $setup -Destination (Join-Path $dist $setupName) -Force
     }
-    Move-Item -LiteralPath $sums -Destination (Join-Path $dist 'SHA256SUMS.txt') -Force
+    Move-Item -LiteralPath $sums -Destination (Join-Path $dist $sumsName) -Force
 } finally {
     $preserveBackup = (Test-Path -LiteralPath $backup) -and -not (Test-Path -LiteralPath $release)
     if ($preserveBackup) {
@@ -437,4 +467,4 @@ try {
 }
 
 $installerNote = if ($makensis) { ", $(Join-Path $dist $setupName)" } else { '' }
-Write-Host "Wrote $(Join-Path $dist $zipName)$installerNote and SHA256SUMS.txt: v$version, build $buildId ($(@($shaderFiles).Count) shader files)."
+Write-Host "Wrote $(Join-Path $dist $zipName)$installerNote and ${sumsName}: v$version, build $buildId ($(@($shaderFiles).Count) shader files)."

@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod bindings;
+mod brand;
 mod config;
 mod hardware;
 mod pcsetup;
@@ -41,6 +42,7 @@ fn reply<T>(result: Result<T>) -> Reply<T> {
 struct Bootstrap {
     app_version: String,
     system_language: Option<String>,
+    updates_enabled: bool,
     config: Config,
     config_path: PathBuf,
     default_launch: LaunchOptions,
@@ -57,6 +59,7 @@ fn bootstrap(state: State<'_, Launcher>) -> Bootstrap {
     Bootstrap {
         app_version: updater::CURRENT_VERSION.to_owned(),
         system_language: config::system_language(),
+        updates_enabled: brand::updates_enabled(),
         config,
         config_path: state.base.join("launcher-config.json"),
         default_launch: LaunchOptions::default(),
@@ -233,7 +236,7 @@ async fn install_update(
                 .map_err(|_| anyhow::anyhow!("Another installation or update is already in progress"))?;
             ensure!(
                 !state.runner.busy(),
-                "Stop VODKA before installing an update"
+                "Stop NOVA before installing an update"
             );
             updater::install_and_restart(&app, &state.base, &larp_exe)
         })())
@@ -244,14 +247,13 @@ async fn install_update(
 
 /// Community links the launcher may open. Only these fixed URLs are accepted.
 const COMMUNITY_LINKS: &[(&str, &str)] = &[
-    ("fluxer", "https://fluxer.gg/KWtkSeP9"),
-    ("kofi", "https://ko-fi.com/skuza"),
+    ("upstream-source", "https://github.com/skuza-oss/vodka"),
     ("larpcity-releases", "https://github.com/larpcity/larp/releases"),
     ("nvidia-driver", "https://www.nvidia.com/en-us/geforce/drivers/"),
 ];
 
-/// The folder `vodka.exe` runs from (its runtimes, the MFG ini), or the
-/// launcher's own folder when vodka.exe is not chosen yet.
+/// The folder `nova.exe` runs from (its runtimes, the MFG ini), or the
+/// launcher's own folder when nova.exe is not chosen yet.
 fn runtime_root(state: &Launcher, config: &Config) -> PathBuf {
     process::runtime_dir(&config.paths.larp_exe).unwrap_or_else(|_| state.base.clone())
 }
@@ -330,9 +332,9 @@ fn open_logs(state: State<'_, Launcher>) -> Reply<()> {
 }
 
 /// The build's identity (`build.rs`), kept in the executable as
-/// `VODKA-BUILD-ID:<id>;` for scripts/build-release.ps1 to check.
+/// `NOVA-BUILD-ID:<id>;` for scripts/build-release.ps1 to check.
 #[used]
-static BUILD_ID: &str = concat!("VODKA-BUILD-ID:", env!("VODKA_BUILD_ID"), ";");
+static BUILD_ID: &str = concat!("NOVA-BUILD-ID:", env!("NOVA_BUILD_ID"), ";");
 
 fn main() {
     std::hint::black_box(BUILD_ID);
@@ -340,17 +342,16 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             updater::cleanup_old_launcher();
-            let user_data = Path::new("F:/UserData");
             let portable = std::env::current_exe()
                 .ok()
                 .and_then(|exe| exe.parent().map(Path::to_owned))
                 .filter(|dir| portable_directory(dir));
             let base = if let Some(dir) = portable {
                 dir
-            } else if user_data.is_dir() {
-                user_data.join("larp-launcher")
+            } else if let Some(local_data) = std::env::var_os("LOCALAPPDATA") {
+                PathBuf::from(local_data).join("nova")
             } else {
-                app.path().app_config_dir()?
+                app.path().app_local_data_dir()?.join("nova")
             };
             let webview_data = base.join("webview");
             fs::create_dir_all(&webview_data)?;
@@ -396,11 +397,13 @@ fn main() {
             import_saves,
         ])
         .run(tauri::generate_context!())
-        .expect("LARP Launcher failed to start");
+        .expect("NOVA Launcher failed to start");
 }
 
 fn portable_directory(dir: &Path) -> bool {
-    dir.join("launcher-config.json").is_file() || dir.join("vodka-portable.txt").is_file()
+    dir.join("launcher-config.json").is_file()
+        || dir.join("nova-portable.txt").is_file()
+        || dir.join("vodka-portable.txt").is_file()
 }
 
 #[test]
@@ -408,7 +411,7 @@ fn portable_mode_accepts_a_marker_or_an_existing_configuration() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
     assert!(!portable_directory(dir));
-    let marker = dir.join("vodka-portable.txt");
+    let marker = dir.join("nova-portable.txt");
     fs::write(&marker, b"").unwrap();
     assert!(portable_directory(dir));
     assert!(!dir.join("launcher-config.json").exists());

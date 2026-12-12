@@ -80,16 +80,23 @@ import type {
   Values,
 } from './types'
 import { backendText } from './backend-text'
+import { renderHome, type HomeModel } from './views/home'
+import { renderUpdateCenter } from './views/update-center'
 import './theme.css'
 import './style.css'
 import './shell.css'
+import './nova-design.css'
 
-const TABS: { id: Tab; label: string; icon: string }[] = [
-  { id: 'Play', label: 'Play', icon: icons.play },
-  { id: 'Setup', label: 'PC Setup', icon: icons.setup },
-  { id: 'Settings', label: 'Settings', icon: icons.settings },
-  { id: 'Runtimes', label: 'Runtimes', icon: icons.runtimes },
-  { id: 'Console', label: 'Console', icon: icons.console },
+const TABS: { id: Tab; label: string; icon: string; group: string }[] = [
+  { id: 'Home', label: 'Home', icon: icons.home, group: 'game' },
+  { id: 'Play', label: 'Play', icon: icons.play, group: 'game' },
+  { id: 'Graphics', label: 'Graphics', icon: icons.graphics, group: 'tuning' },
+  { id: 'Controls', label: 'Controls', icon: icons.controls, group: 'tuning' },
+  { id: 'Settings', label: 'Settings', icon: icons.settings, group: 'tuning' },
+  { id: 'Setup', label: 'PC Setup', icon: icons.setup, group: 'system' },
+  { id: 'Runtimes', label: 'Runtimes', icon: icons.runtimes, group: 'system' },
+  { id: 'Updates', label: 'Updates', icon: icons.updates, group: 'tools' },
+  { id: 'Console', label: 'Console', icon: icons.console, group: 'tools' },
 ]
 
 const TITLE_CASE: Values = {
@@ -127,7 +134,7 @@ const app = document.querySelector<HTMLDivElement>('#app')!
 /* Application State */
 let boot: Bootstrap
 let config: Config
-let tab: Tab = 'Play'
+let tab: Tab = 'Home'
 let hardware: Hardware | undefined
 let values: Values = {}
 let definitions = new Map<string, Definition>()
@@ -141,6 +148,7 @@ let updateInfo: UpdateInfo | undefined
 let updateChecking = false
 let updateInstalling = false
 let updateProgress: UpdateProgress | undefined
+let updateError: string | undefined
 let updateDismissed = false
 let packages: Package[] = []
 let runtimesChecked = false
@@ -368,7 +376,7 @@ function refineFailureNotice(raw: string): { text: string; actions: NoticeAction
   const isPagefileOom = /^Windows ran out of virtual memory \/ pagefile/i.test(raw)
   const gpuCode = /^GPU (?:failure|Driver Reset \/ Device Removed) \(0x(887a000[567])\)/i.exec(raw)?.[1]
   const isVramOom = /^Out of VRAM\b/i.test(raw)
-  if (/internal VODKA error|0xc0000409/i.test(raw) && !isVramOom) {
+  if (/internal NOVA error|0xc0000409/i.test(raw) && !isVramOom) {
     return { text: raw, actions: [{ label: 'Open Logs Folder', action: 'open-logs' }] }
   }
   const missingFixes = setupChecks.filter(isBulkSetupFix)
@@ -654,23 +662,145 @@ function ingestLogMetrics(line: LogLine): void {
  * Chrome, Navigation & Live Indicator Updates
  * ============================================================================ */
 
+function isSettingsRoute(route: Tab = tab): boolean {
+  return route === 'Graphics' || route === 'Controls' || route === 'Settings'
+}
+
+function settingsTabsForRoute(route: Tab = tab): SettingsTab[] {
+  if (route === 'Graphics') return ['graphics', 'upscaling']
+  if (route === 'Controls') return ['keybinds']
+  if (route === 'Settings') return ['game', 'advanced']
+  return []
+}
+
+function settingsRouteForTab(next: SettingsTab): Tab {
+  if (next === 'graphics' || next === 'upscaling') return 'Graphics'
+  if (next === 'keybinds') return 'Controls'
+  return 'Settings'
+}
+
+function getHomeModel(): HomeModel {
+  let performance: string | null = null
+  let homeProcess: HomeModel['process'] = process?.failed && !process.active
+    ? 'failed'
+    : process?.active
+      ? process.kind === 'play'
+        ? 'playing'
+        : process.kind === 'shaders'
+          ? 'shaders'
+          : 'profile'
+      : 'idle'
+
+  if (starting) {
+    homeProcess = 'starting'
+    performance = 'Starting NOVA core…'
+  } else if (stopping) {
+    homeProcess = 'stopping'
+    performance = 'Stopping the active task…'
+  } else if (updateInstalling) {
+    homeProcess = 'updating'
+    performance = updateProgress?.message || 'Installing NOVA update'
+  } else if (runtimeBusy) {
+    homeProcess = 'runtimes'
+    performance = runtimeProgress?.message || 'Installing verified runtimes'
+  } else if (process?.active && process.kind === 'play') {
+    const readings = [
+      telemetry.startedAt ? `SESSION ${formatDuration(Date.now() - telemetry.startedAt)}` : 'SESSION ACTIVE',
+      telemetry.fps == null ? null : `${telemetry.fps.toFixed(0)} FPS`,
+      telemetry.frameMs == null ? null : `${telemetry.frameMs.toFixed(1)} MS`,
+    ].filter((value): value is string => value !== null)
+    performance = readings.join(' · ')
+  } else if (process?.active && process.kind === 'shaders') {
+    const done = process.done ?? shaderStats.translated
+    const total = process.total ?? shaderStats.total
+    performance = done != null && total != null && total > 0
+      ? `SHADERS ${Math.round((Math.min(done, total) / total) * 100)}% · ${done.toLocaleString()} / ${total.toLocaleString()}`
+      : process.message || 'Shader preparation running'
+  } else if (process?.active) {
+    performance = process.message || 'Applying driver profile'
+  } else if (process?.failed) {
+    performance = process.message || 'The previous task failed'
+  }
+
+  const verified = packages.filter(pkg => pkg.status === 'Verified').length
+  const runtimeLabel = !config.paths.larpExe
+    ? 'NOVA Core not configured'
+    : runtimeLoading
+      ? 'Checking runtime integrity…'
+      : !runtimesChecked
+        ? 'Not checked yet'
+        : `${verified} / ${packages.length} verified`
+  const updateState = !boot?.updatesEnabled
+    ? 'Self-updates not configured for this build'
+    : updateInstalling
+      ? updateProgress?.message || 'Installing NOVA update'
+      : updateChecking
+        ? 'Checking NOVA releases…'
+        : updateError
+          ? 'Last update check failed'
+          : updateInfo?.updateAvailable
+            ? `NOVA ${updateInfo.latestVersion} is available`
+            : updateInfo
+              ? `NOVA ${updateInfo.currentVersion} is up to date`
+              : 'Update status not checked yet'
+
+  return {
+    version: boot?.appVersion ?? '0.1.0',
+    scanning: !hardware || Object.values(pathStates).some(state => state.detail === 'Checking…'),
+    ready,
+    gameFolder: config.paths.gameDir ? baseName(config.paths.gameDir) : '',
+    gpu: hardware?.gpu ?? null,
+    vram: hardware?.vramBytes != null ? formatBytes(hardware.vramBytes) : null,
+    cpuCores: hardware?.logicalCores ?? null,
+    runtimes: runtimeLabel,
+    runtimesReady: !config.paths.larpExe || !runtimesChecked
+      ? null
+      : packages.length > 0 && packages.every(pkg => pkg.status === 'Verified'),
+    setupIssues: setupChecked
+      ? setupChecks.filter(check => check.status === 'bad' || check.status === 'warn').length
+      : null,
+    process: homeProcess,
+    performance,
+    updateState,
+  }
+}
+
 function getPageTitleHtml(): string {
+  if (tab === 'Home') return getLanguage() === 'fr' ? 'Lancement' : 'Launch'
   if (tab === 'Setup') return esc(t('PC Setup'))
+  if (tab === 'Graphics') return getLanguage() === 'fr' ? 'Graphismes' : 'Graphics'
+  if (tab === 'Controls') return getLanguage() === 'fr' ? 'Commandes' : 'Controls'
+  if (tab === 'Updates') return tx('Updates')
+  if (tab === 'Console') return tx('Console')
   if (tab !== 'Play') return esc(t(tab))
   if (process?.active && process.kind === 'play') return tx('Playing')
   if (process?.active && process.kind === 'shaders') return esc(t('Prepare Shaders'))
-  if (!ready) return tx('Set up VODKA')
+  if (!ready) return 'Set up <b>NOVA</b>'
   return esc(t('Ready to play'))
 }
 
 function getTopbarSubtitle(): string {
   switch (tab) {
+    case 'Home':
+      return getLanguage() === 'fr'
+        ? 'État de l’installation, réglages et lancement du jeu.'
+        : 'Installation status, settings, and game launch.'
     case 'Play':
       return ready
-        ? t('Changes save automatically')
-        : t('Select the game folder and vodka.exe.')
+        ? `NOVA v${boot?.appVersion ?? ''} · Quick settings save automatically and apply when the game starts.`
+        : 'Two steps: point NOVA at the game and at nova.exe. Everything else is set up for you.'
     case 'Setup':
-      return t('Check your PC for common problems.')
+      return getLanguage() === 'fr'
+        ? 'Repère les causes courantes de plantages et de faibles performances, puis propose les correctifs adaptés.'
+        : 'Checks your PC for the usual causes of crashes and low FPS, and fixes them in one click.'
+    case 'Graphics':
+      return getLanguage() === 'fr'
+        ? 'Réglez le rendu, la qualité d’image, la mise à l’échelle et la génération d’images. Les changements sont enregistrés automatiquement.'
+        : 'Tune rendering, image quality, upscaling, and frame generation. Changes save automatically.'
+    case 'Controls':
+      return getLanguage() === 'fr'
+        ? 'Personnalisez le clavier, la souris et la manette avec les commandes de configuration NOVA.'
+        : 'Shape keyboard, mouse, and controller behavior with the existing NOVA binding controls.'
     case 'Settings':
       return t('Saves automatically. Restart the game to apply changes.')
     case 'Runtimes': {
@@ -680,7 +810,9 @@ function getTopbarSubtitle(): string {
         : t('Signed runtimes & MFG-Unlocker')
     }
     case 'Console':
-      return t('{0} lines captured', logLines.length.toLocaleString(getLanguage()))
+return t('{0} lines captured', logLines.length.toLocaleString(getLanguage()))
+    case 'Updates':
+      return ''
   }
 }
 
@@ -733,7 +865,7 @@ function updatePaletteTrigger(): void {
 }
 
 function updateChrome(): void {
-  for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-tab]')) {
+  for (const btn of document.querySelectorAll<HTMLButtonElement>('.rail-nav [data-tab]')) {
     const selected = btn.dataset.tab === tab
     btn.setAttribute('aria-selected', String(selected))
     btn.tabIndex = selected ? 0 : -1
@@ -1067,7 +1199,7 @@ function renderFirstRunSetup(): string {
         <li class="setup-step ${step2Done ? 'done' : step1Done ? 'now' : ''}">
           <span class="step-num">${step2Done ? icons.check : '2'}</span>
           <div class="step-copy">
-            <strong>${tx('Locate vodka.exe')}</strong>
+            <strong>Locate nova.exe</strong>
             <small class="${pathStates.larpExe.state === 'error' ? 'bad' : ''}">${esc(
               step2Done ? config.paths.larpExe : pathStates.larpExe.state === 'error' ? backendText(pathStates.larpExe.detail) : t('Found automatically when placed beside the launcher'),
             )}</small>
@@ -1770,7 +1902,7 @@ async function refreshBindings(notify = false): Promise<void> {
     if (notify) setNotice(error, true)
   } finally {
     bindingsLoading = false
-    if (tab === 'Settings' && settingsTab === 'keybinds') drawSettingsTabContent()
+    if (isSettingsRoute() && settingsTab === 'keybinds') drawSettingsTabContent()
   }
 }
 
@@ -2236,7 +2368,7 @@ function drawSettingsTabContent(): void {
               <div class="setting-label-row">
                 <span class="setting-label">${tx('NVIDIA Driver Shader Profile')}</span>
               </div>
-              <p class="setting-desc">${tx('Changes NVIDIA driver settings. May ask for administrator approval.')}</p>
+              <p class="setting-desc">Applies NVIDIA driver profile tweaks via <code>nova nvprofile</code> (may ask for admin rights).</p>
             </div>
             <div class="setting-control-cell">
               <button type="button" class="btn sm" data-process="profile">${icons.spark}<span>${tx('Apply NV Profile')}</span></button>
@@ -2339,11 +2471,12 @@ function drawSettingsTabContent(): void {
 }
 
 function renderSettings(): string {
+  const visibleTabs = settingsTabs.filter(item => settingsTabsForRoute().includes(item.id))
   return `
     <div class="settings-shell">
       <div class="tabs-row">
         <div class="underline-tabs" role="tablist" aria-label="${tx('Settings categories')}">
-          ${settingsTabs
+          ${visibleTabs
             .map(
               item => `<button type="button" class="underline-tab" role="tab" data-settings-tab="${item.id}" aria-selected="${settingsTab === item.id}">${esc(t(item.label))}</button>`,
             )
@@ -2382,7 +2515,7 @@ function refreshSettingsViewPreservingFocus(): void {
     updateQuickGraphics()
     return
   }
-  if (tab !== 'Settings') return
+  if (!isSettingsRoute()) return
   const activeEl = document.activeElement
   const activeKey =
     activeEl instanceof HTMLElement
@@ -2481,7 +2614,7 @@ function renderRuntimes(): string {
             </article>`
         })
         .join('')
-    : `<div class="empty-state">${runtimeLoading ? t('Verifying local runtime SHA-256 digests…') : t('Configure vodka.exe first to inspect runtimes.')}</div>`
+    : `<div class="empty-state">${runtimeLoading ? t('Verifying local runtime SHA-256 digests…') : t('Configure nova.exe first to inspect runtimes.')}</div>`
 
   return `
     <div class="runtimes-stack">
@@ -2495,7 +2628,7 @@ function renderRuntimes(): string {
             </span>
           </div>
           <div class="runtimes-dir">
-            <span class="runtimes-dir-text" title="${esc(root || t('Not configured'))}">${esc(root || t('Configure vodka.exe to set runtime directory'))}</span>
+            <span class="runtimes-dir-text" title="${esc(root || t('Not configured'))}">${esc(root || t('Configure nova.exe to set runtime directory'))}</span>
             ${root ? `<button type="button" class="btn sm icon-only ghost" data-action="copy-runtime-dir" title="${tx('Copy runtime folder path')}" aria-label="${tx('Copy runtime folder path')}">${icons.copy}</button>` : ''}
           </div>
         </div>
@@ -2845,8 +2978,16 @@ function renderPane(): void {
   pane.setAttribute('aria-labelledby', 'tab-' + tab)
 
   switch (tab) {
+    case 'Home':
+      pane.innerHTML = renderHome(getHomeModel())
+      break
     case 'Play':
       pane.innerHTML = renderPlay()
+      break
+    case 'Graphics':
+    case 'Controls':
+      pane.innerHTML = renderSettings()
+      drawSettingsTabContent()
       break
     case 'Setup':
       pane.innerHTML = renderSetup()
@@ -2863,6 +3004,18 @@ function renderPane(): void {
       pane.innerHTML = renderConsole()
       appendConsoleLines(logLines, true)
       wireConsoleScroll()
+      break
+    case 'Updates':
+      pane.innerHTML = renderUpdateCenter({
+        version: boot?.appVersion ?? '0.1.0',
+        updatesEnabled: boot?.updatesEnabled ?? false,
+        checking: updateChecking,
+        installing: updateInstalling,
+        info: updateInfo,
+        progress: updateProgress,
+        error: updateError,
+        blocked: isBusyProcess() || runtimeBusy,
+      })
       break
   }
 
@@ -2927,7 +3080,7 @@ async function refreshReady(): Promise<void> {
   } else if (tab === 'Play') {
     updateFactsBar()
     updateChrome()
-  } else if (tab === 'Settings' && (settingsTab === 'game' || settingsTab === 'advanced')) {
+  } else if (isSettingsRoute() && (settingsTab === 'game' || settingsTab === 'advanced')) {
     drawSettingsTabContent()
     updateChrome()
   } else {
@@ -2945,7 +3098,7 @@ async function refreshSettings(report = false): Promise<void> {
     values = snapshot
     if (changed) {
       if (tab === 'Play') updateQuickGraphics()
-      else if (tab === 'Settings') refreshSettingsViewPreservingFocus()
+      else if (isSettingsRoute()) refreshSettingsViewPreservingFocus()
     }
     if (report) setNotice(t('Reloaded settings.ini from disk.'))
   } catch (error) {
@@ -2984,7 +3137,7 @@ async function changePath(key: keyof Paths | 'mfgUnlocker', value: string): Prom
       runtimeRequest++
       void refreshRuntimes(tab === 'Runtimes')
     }
-    if (tab === 'Settings') drawSettingsTabContent()
+    if (isSettingsRoute()) drawSettingsTabContent()
     await refreshReady()
   } catch (error) {
     if (input && (key === 'mfgUnlocker' ? config.launch.mfgUnlocker : config.paths[key]) === previous) {
@@ -3061,7 +3214,7 @@ async function refreshRuntimes(rerender = true): Promise<void> {
       else if (tab === 'Play') {
         updateQuickGraphics()
         updateFactsBar()
-      } else if (tab === 'Settings' && settingsTab === 'upscaling') {
+      } else if (isSettingsRoute() && settingsTab === 'upscaling') {
         drawSettingsTabContent()
         updateChrome()
       } else {
@@ -3099,7 +3252,7 @@ async function installRuntimeIds(ids: string[]): Promise<void> {
     else if (tab === 'Play') {
       updateQuickGraphics()
       updateFactsBar()
-    } else if (tab === 'Settings') {
+    } else if (isSettingsRoute()) {
       drawSettingsTabContent()
       updateChrome()
     } else {
@@ -3152,7 +3305,7 @@ async function runRuntimeAction(act: string, id?: string): Promise<void> {
     else if (tab === 'Play') {
       updateQuickGraphics()
       updateFactsBar()
-    } else if (tab === 'Settings') {
+    } else if (isSettingsRoute()) {
       drawSettingsTabContent()
       updateChrome()
     } else {
@@ -3323,6 +3476,7 @@ async function resetActiveSettingsTab(): Promise<void> {
  * ============================================================================ */
 
 let setupChecks: SetupCheck[] = []
+let setupChecked = false
 let setupLoading = false
 let setupBusy: string | null = null
 let setupResults: Record<string, string> = {}
@@ -3355,12 +3509,14 @@ async function refreshSetup(): Promise<void> {
     ])
     setupChecks = checks
     saveSources = saves
+    setupChecked = true
   } catch (error) {
     setNotice(error, true)
   } finally {
     setupLoading = false
     if (tab === 'Setup') renderPane()
     updateSetupBadge()
+    updateChrome()
   }
 }
 
@@ -3488,7 +3644,7 @@ function renderSaves(): string {
         <div class="runtimes-summary-top">
           <span class="card-title">${tx('Coming from LarpCity?')}</span>
         </div>
-        <p class="runtime-detail">${tx('Bring your story saves over. Your current VODKA saves are backed up first, never deleted.')}</p>
+        <p class="runtime-detail">${tx('Bring your story saves over. Your current NOVA saves are backed up first, never deleted.')}</p>
       </div>
       <div class="runtimes-top-actions">
         <button type="button" class="btn sm" data-action="saves-browse">${icons.folder}<span>${tx('Pick folder')}</span></button>
@@ -3530,15 +3686,22 @@ function renderSetup(): string {
 }
 
 function selectTab(next: Tab, focus = false): void {
+  const previousSettingsTab = settingsTab
+  if (next === 'Graphics' && !['graphics', 'upscaling'].includes(settingsTab)) settingsTab = 'graphics'
+  if (next === 'Controls') settingsTab = 'keybinds'
+  if (next === 'Settings' && !['game', 'advanced'].includes(settingsTab)) settingsTab = 'game'
   if (tab !== next) {
     tab = next
     if (notice && !notice.error) setNotice()
     renderPane()
     const canvas = el('canvas')
     if (canvas) canvas.scrollTop = 0
-    if (tab === 'Settings' || tab === 'Play') void refreshSettings()
+    if (isSettingsRoute() || tab === 'Play') void refreshSettings()
     if (tab === 'Runtimes' && !runtimeBusy) void refreshRuntimes()
     if (tab === 'Setup') void refreshSetup()
+    if (tab === 'Updates' && boot?.updatesEnabled && !updateInfo && !updateChecking) void checkForUpdates(false)
+  } else if (isSettingsRoute(next) && previousSettingsTab !== settingsTab) {
+    renderPane()
   }
   if (focus) el('tab-' + next)?.focus()
 }
@@ -3557,7 +3720,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       break
     case 'notice-open-graphics':
       settingsTab = 'graphics'
-      selectTab('Settings')
+      selectTab('Graphics')
       break
     case 'hero-play':
     case 'topbar-launch':
@@ -3746,6 +3909,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       break
     }
     case 'check-update':
+      selectTab('Updates')
       await checkForUpdates(true)
       break
     case 'install-update':
@@ -3759,25 +3923,46 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
 }
 
 /* ============================================================================
- * Auto-Updater (GitHub Releases, git.gtahub.st mirror)
+ * Auto-Updater (configured NOVA GitHub Releases)
  * ============================================================================ */
 
 function drawUpdateUi(): void {
-  const version = boot?.appVersion || '0.2.0'
+  const version = boot?.appVersion || '0.1.0'
+  const updatesEnabled = boot?.updatesEnabled ?? false
+  const pane = el('pane')
+  if (pane && tab === 'Home') pane.innerHTML = renderHome(getHomeModel())
+  if (pane && tab === 'Updates') {
+    pane.innerHTML = renderUpdateCenter({
+      version,
+      updatesEnabled,
+      checking: updateChecking,
+      installing: updateInstalling,
+      info: updateInfo,
+      progress: updateProgress,
+      error: updateError,
+      blocked: isBusyProcess() || runtimeBusy,
+    })
+  }
   const railBtn = el<HTMLButtonElement>('rail-update-btn')
   if (railBtn) {
-    railBtn.disabled = updateChecking || updateInstalling
+    railBtn.disabled = !updatesEnabled || updateChecking || updateInstalling
     railBtn.classList.toggle('has-update', Boolean(updateInfo?.updateAvailable))
-    if (updateInstalling) {
+    if (!updatesEnabled) {
+      const localBuild = getLanguage() === 'fr' ? 'Version locale' : 'Local build'
+      railBtn.innerHTML = `<span class="rail-update-ver">v${esc(version)}</span><span class="rail-update-label">${localBuild}</span>`
+      railBtn.title = getLanguage() === 'fr'
+        ? 'Les mises à jour nécessitent de compiler NOVA avec NOVA_GITHUB_REPOSITORY=propriétaire/dépôt.'
+        : 'Self-updates are off. Set NOVA_GITHUB_REPOSITORY=owner/repository when building.'
+    } else if (updateInstalling) {
       railBtn.innerHTML = `<span class="dot live"></span><span class="rail-update-label">${tx('Updating…')}</span>`
     } else if (updateChecking) {
       railBtn.innerHTML = `<span class="rail-update-ver">v${esc(version)}</span><span class="rail-update-label">${tx('Checking…')}</span>`
     } else if (updateInfo?.updateAvailable) {
-      railBtn.innerHTML = `<span class="dot live"></span><span class="rail-update-label">${tx('Update v{0}', updateInfo.latestVersion)}</span>`
-      railBtn.title = t('VODKA v{0} is available — click to install', updateInfo.latestVersion)
+      railBtn.innerHTML = `<span class="dot live"></span><span class="rail-update-label">Update v${esc(updateInfo.latestVersion)}</span>`
+      railBtn.title = `NOVA v${updateInfo.latestVersion} is available — click to install`
     } else {
       railBtn.innerHTML = `<span class="rail-update-ver">v${esc(version)}</span><span class="rail-update-label">${tx('Check updates')}</span>`
-      railBtn.title = t('VODKA v{0} — check for updates (GitHub, mirror git.gtahub.st)', version)
+      railBtn.title = `NOVA v${version} — check for updates from the NOVA GitHub repository`
     }
   }
 
@@ -3817,8 +4002,8 @@ function drawUpdateUi(): void {
     banner.innerHTML = `
       <div class="update-banner-head">
         <div class="update-banner-copy">
-          <strong>${tx('VODKA v{0} is available', updateInfo.latestVersion)}</strong>
-          <small>${tx('Installed v{0}{1} · Verified with SHA-256 from {2}', updateInfo.currentVersion, sizeText, updateInfo.source ?? 'GitHub')}</small>
+          <strong>NOVA v${esc(updateInfo.latestVersion)} is available</strong>
+          <small>Installed v${esc(updateInfo.currentVersion)}${esc(sizeText)} · Verified with SHA-256 from ${esc(updateInfo.source ?? 'GitHub')}</small>
         </div>
         <div class="update-banner-actions">
           <button type="button" class="btn sm ghost" data-action="dismiss-update">${tx('Later')}</button>
@@ -3831,6 +4016,10 @@ function drawUpdateUi(): void {
 }
 
 async function checkForUpdates(manual: boolean): Promise<void> {
+  if (!boot?.updatesEnabled) {
+    updateError = undefined
+    return
+  }
   if (updateChecking || updateInstalling) return
   if (manual && updateInfo?.updateAvailable && updateDismissed) {
     updateDismissed = false
@@ -3838,16 +4027,19 @@ async function checkForUpdates(manual: boolean): Promise<void> {
     return
   }
   updateChecking = true
+  updateError = undefined
   drawUpdateUi()
   try {
     const info = await invoke<UpdateInfo>('check_update')
     updateInfo = info
+    updateError = undefined
     if (info.updateAvailable) {
       updateDismissed = false
     } else if (manual) {
-      setNotice(t('VODKA v{0} is up to date.', info.currentVersion))
+      setNotice(`NOVA v${info.currentVersion} is up to date.`)
     }
   } catch (error) {
+    updateError = String(error)
     if (manual) setNotice(error, true)
   } finally {
     updateChecking = false
@@ -3858,7 +4050,7 @@ async function checkForUpdates(manual: boolean): Promise<void> {
 async function installUpdate(): Promise<void> {
   if (updateInstalling) return
   if (isBusyProcess()) {
-    setNotice(t('Stop VODKA before installing an update.'), true)
+    setNotice('Stop NOVA before installing an update.', true)
     return
   }
   if (runtimeBusy) {
@@ -3866,6 +4058,7 @@ async function installUpdate(): Promise<void> {
     return
   }
   updateInstalling = true
+  updateError = undefined
   updateDismissed = false
   updateProgress = { stage: 'checking', message: 'Starting update…', bytes: 0, total: null }
   updateChrome()
@@ -3874,6 +4067,7 @@ async function installUpdate(): Promise<void> {
   } catch (error) {
     updateInstalling = false
     updateProgress = undefined
+    updateError = String(error)
     setNotice(error, true)
     updateChrome()
   }
@@ -3945,7 +4139,7 @@ function wireEvents(): void {
       } else if (button.dataset.jumpSettings) {
         capturingBind = null
         settingsTab = button.dataset.jumpSettings as SettingsTab
-        selectTab('Settings')
+        selectTab(settingsRouteForTab(settingsTab))
       } else if (button.dataset.tab) {
         capturingBind = null
         selectTab(button.dataset.tab as Tab)
@@ -4236,7 +4430,7 @@ function wireEvents(): void {
   })
 
   window.setInterval(() => {
-    if (!document.hidden && (tab === 'Settings' || tab === 'Play')) {
+    if (!document.hidden && (isSettingsRoute() || tab === 'Play')) {
       void refreshSettings()
     }
   }, 2500)
@@ -4246,11 +4440,18 @@ function wireEvents(): void {
     updateTopbarLiveChip()
     updateHeroLiveReadout()
     updateShaderDrawer()
+    updateHomeLiveReadout()
     const statusText = el('rail-status-text')
     if (statusText && process.kind === 'play') {
       statusText.textContent = t('Running · {0}', formatDuration(Date.now() - telemetry.startedAt))
     }
   }, 1000)
+}
+
+function updateHomeLiveReadout(): void {
+  if (tab !== 'Home') return
+  const performanceEl = el('home-performance')
+  if (performanceEl) performanceEl.textContent = getHomeModel().performance ?? 'Available while the game is running'
 }
 
 /* ============================================================================
@@ -4263,7 +4464,7 @@ function wireEvents(): void {
  * space. Design size 1040x700 = 100 %. A fixed scale can be picked in Appearance.
  * ============================================================================ */
 
-const UI_SCALE_KEY = 'vodka.uiScale'
+const UI_SCALE_KEY = 'nova.uiScale'
 const UI_SCALE_CHOICES: [string, string][] = [
   ['auto', 'Auto'],
   ['0.9', '90%'],
@@ -4338,26 +4539,60 @@ async function syncWindowMaxState(): Promise<void> {
   }
 }
 
+function syncShellTranslations(): void {
+  for (const item of TABS) {
+    const labelEl = document.querySelector<HTMLElement>(`#tab-${item.id} .nav-label`)
+    if (labelEl) labelEl.textContent = t(item.label)
+  }
+  for (const label of document.querySelectorAll<HTMLElement>('[data-nav-group]')) {
+    label.textContent = navGroupLabel(label.dataset.navGroup ?? '')
+  }
+  const updateLabel = document.querySelector<HTMLElement>('#rail-update-btn .rail-update-label')
+  if (updateLabel && boot?.updatesEnabled && !updateInfo?.updateAvailable && !updateInstalling) {
+    updateLabel.textContent = t('Check updates')
+  }
+  const shadersSpan = document.querySelector<HTMLElement>('.actionbar [data-process="shaders"] span')
+  if (shadersSpan) shadersSpan.textContent = t('Prepare Shaders')
+  const titlebarLabel = document.querySelector<HTMLElement>('.titlebar-brand span')
+  if (titlebarLabel) titlebarLabel.textContent = getLanguage() === 'fr' ? 'LANCEUR WINDOWS' : 'WINDOWS LAUNCHER'
+  const wordmarkBy = document.querySelector<HTMLElement>('.wordmark-by')
+  if (wordmarkBy) wordmarkBy.textContent = getLanguage() === 'fr' ? 'PORT WINDOWS' : 'WINDOWS PORT'
+  const drawerTitle = document.querySelector<HTMLElement>('.drawer-head-title span')
+  if (drawerTitle) drawerTitle.textContent = t('Palette Studio')
+}
+
+function navGroupLabel(group: string): string {
+  const labels: Record<string, [string, string]> = {
+    game: ['JEU', 'GAME'],
+    tuning: ['RÉGLAGES', 'TUNING'],
+    system: ['SYSTÈME', 'SYSTEM'],
+    tools: ['OUTILS', 'TOOLS'],
+  }
+  const [fr, en] = labels[group] ?? ['', '']
+  return getLanguage() === 'fr' ? fr : en
+}
+
 function mountShell(): void {
   app.innerHTML = `
     <div class="app-frame" id="app-frame">
       <div class="titlebar" data-tauri-drag-region>
-        <div class="win-controls" aria-label="${tx('Window controls')}">
-          <button type="button" class="win-btn" data-action="win-min" title="${tx('Minimize')}" aria-label="${tx('Minimize window')}">${icons.winMin}</button>
-          <button type="button" class="win-btn" id="win-max-btn" data-action="win-max" title="${tx('Maximize')}" aria-label="${tx('Maximize window')}">${icons.winMax}</button>
-          <button type="button" class="win-btn close" data-action="win-close" title="${tx('Close')}" aria-label="${tx('Close window')}">${icons.winClose}</button>
+        <div class="titlebar-brand" data-tauri-drag-region><span>${getLanguage() === 'fr' ? 'LANCEUR WINDOWS' : 'WINDOWS LAUNCHER'}</span></div>
+        <div class="win-controls" aria-label="Window controls">
+          <button type="button" class="win-btn" data-action="win-min" title="Minimize" aria-label="Minimize window">${icons.winMin}</button>
+          <button type="button" class="win-btn" id="win-max-btn" data-action="win-max" title="Maximize" aria-label="Maximize window">${icons.winMax}</button>
+          <button type="button" class="win-btn close" data-action="win-close" title="Close" aria-label="Close window">${icons.winClose}</button>
         </div>
       </div>
 
       <div class="shell">
-        <aside class="rail" aria-label="${tx('Launcher navigation')}">
-          <div class="wordmark" data-tauri-drag-region aria-label="VODKA by skuza">
-            <span class="wordmark-name" data-tauri-drag-region>VODKA</span>
-            <span class="wordmark-by" data-tauri-drag-region>${tx('by skuza')}</span>
+        <aside class="rail" aria-label="Launcher navigation">
+          <div class="wordmark" data-tauri-drag-region aria-label="NOVA personal port">
+            <span class="wordmark-mark" data-tauri-drag-region>${icons.brand}</span>
+            <span class="wordmark-copy"><span class="wordmark-name" data-tauri-drag-region>NOVA</span><span class="wordmark-by" data-tauri-drag-region>${getLanguage() === 'fr' ? 'PORT WINDOWS' : 'WINDOWS PORT'}</span></span>
           </div>
           <nav class="rail-nav" role="tablist" aria-orientation="vertical" aria-label="${tx('Primary views')}">
             ${TABS.map(
-              item => `
+              (item, index) => `${item.group !== TABS[index - 1]?.group ? `<div class="nav-section-label" data-nav-group="${item.group}" aria-hidden="true">${navGroupLabel(item.group)}</div>` : ''}
               <button type="button" class="nav-item" id="tab-${item.id}" role="tab"
                 data-tab="${item.id}" aria-controls="pane" aria-selected="${item.id === tab}">
                 ${item.icon}
@@ -4371,19 +4606,9 @@ function mountShell(): void {
             ).join('')}
           </nav>
           <div class="rail-footer">
-            <div class="rail-links">
-              <button type="button" class="rail-link fluxer" data-action="open-link" data-link="fluxer" title="${tx('Join the VODKA server on Fluxer')}">
-                <span class="rail-link-icon">${icons.chat}</span>
-                <span class="rail-link-text"><strong>${tx('Join Fluxer')}</strong><small>${tx('VODKA community')}</small></span>
-              </button>
-              <button type="button" class="rail-link kofi" data-action="open-link" data-link="kofi" title="${tx('Support VODKA on Ko-fi')}">
-                <span class="rail-link-icon">${icons.kofi}</span>
-                <span class="rail-link-text"><strong>${tx('Support VODKA')}</strong><small>${tx('Buy me a Ko-fi')}</small></span>
-              </button>
-            </div>
-            <button type="button" class="rail-update-btn" id="rail-update-btn" data-action="check-update" title="${tx('Check for updates (GitHub, mirror git.gtahub.st)')}">
-              <span class="rail-update-ver">v0.2.0</span>
-              <span class="rail-update-label">${tx('Check updates')}</span>
+            <button type="button" class="rail-update-btn" id="rail-update-btn" data-action="check-update" title="Check for NOVA updates">
+              <span class="rail-update-ver">v0.1.0</span>
+              <span class="rail-update-label">Check updates</span>
             </button>
           </div>
         </aside>
@@ -4395,7 +4620,7 @@ function mountShell(): void {
                 <h1 class="page-title" id="topbar-title">${tx('Play')}</h1>
                 <p class="page-meta" id="topbar-meta"></p>
               </header>
-              <div class="update-banner" id="update-banner" role="region" aria-label="${tx('VODKA update')}" hidden></div>
+              <div class="update-banner" id="update-banner" role="region" aria-label="NOVA update" hidden></div>
               <div class="notice" id="notice" role="status" hidden></div>
               <div id="pane" role="tabpanel"></div>
             </div>
@@ -4504,6 +4729,7 @@ async function main(): Promise<void> {
       runtimeProgress = payload
       updateTopbarLiveChip()
       if (tab === 'Runtimes') drawRuntimeProgress()
+      else if (tab === 'Home') drawUpdateUi()
     }),
     listen<UpdateProgress>('update-progress', ({ payload }) => {
       updateProgress = payload
@@ -4532,15 +4758,20 @@ async function main(): Promise<void> {
     void refreshRuntimes(false)
   }
   drawUpdateUi()
-  window.setTimeout(() => {
-    void checkForUpdates(false)
-  }, 1200)
+  if (boot.updatesEnabled) {
+    window.setTimeout(() => {
+      void checkForUpdates(false)
+    }, 1200)
+    window.setInterval(() => {
+      if (document.visibilityState === 'visible') void checkForUpdates(false)
+    }, 6 * 60 * 60 * 1000)
+  }
 
   // First start: open PC Setup once so new users see the recommended fixes.
   let setupSeen = true
   try {
-    setupSeen = localStorage.getItem('vodka.setupSeen') === '1'
-    localStorage.setItem('vodka.setupSeen', '1')
+    setupSeen = localStorage.getItem('nova.setupSeen') === '1'
+    localStorage.setItem('nova.setupSeen', '1')
   } catch {
     // No storage: skip the first-run jump.
   }
@@ -4553,13 +4784,14 @@ async function main(): Promise<void> {
       if (tab === 'Play') {
         updateFactsBar()
         updateQuickGraphics()
-      } else if (tab === 'Settings' && settingsTab === 'upscaling') {
+      } else if (isSettingsRoute() && settingsTab === 'upscaling') {
         drawSettingsTabContent()
       }
       const meta = el('topbar-meta')
       if (meta && tab === 'Play') meta.textContent = getTopbarSubtitle()
     })
     .catch(error => setNotice(error, true))
+    .finally(() => updateChrome())
 }
 
 void main().catch(error => {

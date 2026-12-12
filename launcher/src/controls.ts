@@ -19,10 +19,10 @@ export const pathFields: PathFieldMeta[] = [
   },
   {
     key: 'larpExe',
-    label: 'VODKA Core (vodka.exe)',
-    shortLabel: 'vodka.exe',
+    label: 'NOVA Core (nova.exe)',
+    shortLabel: 'nova.exe',
     ext: 'exe',
-    help: 'Path to vodka.exe',
+    help: 'Path to nova.exe',
   },
   {
     key: 'dataDir',
@@ -627,8 +627,12 @@ export const runtimeHighlights: Record<string, string> = {
 
 /* Crisp 1.5px stroke monochrome SVG icons (100% inline, CSP 'self' compliant) */
 export const icons = {
+  home: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m2 7 6-4.5L14 7v6.3a.7.7 0 0 1-.7.7h-3.6V9.5H6.3V14H2.7a.7.7 0 0 1-.7-.7V7Z"/></svg>`,
+  graphics: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12.5 5.4 9l2 1.8 3.2-4.1 3.4-3.2"/><path d="M10.8 3.5H14v3.2M2 14h12"/></svg>`,
+  controls: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.8 5.3h6.4a2 2 0 0 1 1.9 1.4l1.1 3.5a1.5 1.5 0 0 1-2.3 1.7l-2-1.4H6.1l-2 1.4a1.5 1.5 0 0 1-2.3-1.7l1.1-3.5a2 2 0 0 1 1.9-1.4Z"/><path d="M5.3 7.4v2.4M4.1 8.6h2.4M10.8 8h.01M12.3 9.4h.01"/></svg>`,
+  updates: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.1 6.2A5.2 5.2 0 1 0 13 10"/><path d="M10.2 3.2h3.1v3.1M8 4.7v3.6l2.2 1.2"/></svg>`,
   setup: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 1.8 13.2 4v3.6c0 3.1-2.2 5.6-5.2 6.6-3-1-5.2-3.5-5.2-6.6V4L8 1.8Z"/><path d="m5.6 8 1.7 1.7 3.2-3.4"/></svg>`,
-  brand: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M7.5 7.5 12 16.5l4.5-9" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+  brand: `<svg viewBox="0 0 32 32" aria-hidden="true"><defs><linearGradient id="nova-sunset-mark" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#ffb56f"/><stop offset="1" stop-color="#ff5f9e"/></linearGradient></defs><rect x="1" y="1" width="30" height="30" rx="8" fill="#151421"/><circle cx="21.5" cy="11.5" r="8" fill="url(#nova-sunset-mark)"/><path d="M3 19h26M5 22h22M8 25h16" stroke="#151421" stroke-width="1.4"/><path d="M6.5 25.5V7h3.2l12.6 14.4V7h3.2v18.5h-3.2L9.7 11.1v14.4z" fill="#f8f4f8"/><path d="M4 28.5h24" stroke="#5de0d0" stroke-width="1.5" stroke-linecap="round"/></svg>`,
   play: `<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M4.2 2.8a.6.6 0 0 1 .9-.52l8.1 4.8a.6.6 0 0 1 0 1.04l-8.1 4.8a.6.6 0 0 1-.9-.52V2.8Z"/></svg>`,
   stop: `<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx="1.2"/></svg>`,
   shaders: `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2.2 13.5 5.4v5.2L8 13.8 2.5 10.6V5.4L8 2.2Z"/><path d="M2.5 5.4 8 8.6l5.5-3.2M8 8.6v5.2"/></svg>`,

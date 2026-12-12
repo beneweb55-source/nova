@@ -173,6 +173,31 @@ export const PALETTE_PRESETS: PalettePreset[] = [
       danger: '#ffffff',
     },
   },
+  {
+    id: 'vice',
+    // The backend only uses this value for validation and launch metadata. NOVA
+    // keeps its own complete token set so the Vice City palette survives restarts.
+    backendPreset: 'ember',
+    name: 'Vice',
+    tagline: 'Vice City after dark',
+    scheme: 'dark',
+    tokens: {
+      bg: '#10101a',
+      'bg-elevated': '#171522',
+      surface: '#211e2c',
+      'surface-hover': '#2e293a',
+      border: '#383046',
+      'border-strong': '#514761',
+      fg: '#f7f0fa',
+      'fg-muted': '#c0b4cb',
+      'fg-subtle': '#8d829a',
+      accent: '#ff6f9f',
+      'accent-fg': '#260b18',
+      ok: '#5de0d0',
+      warn: '#ffbd70',
+      danger: '#ff7188',
+    },
+  },
 ]
 
 const HEX_RE = /^#[\da-f]{6}$/i
@@ -198,25 +223,38 @@ function matchesPresetColors(colors: Values, preset: PalettePreset): boolean {
   })
 }
 
+function presetColorMatches(colors: Values, preset: PalettePreset): number {
+  return THEME_TOKENS.reduce((matches, { key }) =>
+    typeof colors[key] === 'string' && colors[key]!.toLowerCase() === preset.tokens[key].toLowerCase()
+      ? matches + 1
+      : matches,
+  0)
+}
+
 export function detectActivePreset(theme: Theme): PresetId {
-  if (theme.preset === 'obsidian' && matchesPresetColors(theme.colors, INK_PRESET)) {
-    return 'ink'
-  }
+  const exact = PALETTE_PRESETS.find(preset =>
+    preset.backendPreset === theme.preset && matchesPresetColors(theme.colors, preset),
+  )
+  if (exact) return exact.id
+  // A custom edit to the Vice palette must not make it jump back to Ember.
+  // Keep the nearest alias when most of its saved colors are still intact.
+  const vice = getPreset('vice')
+  if (theme.preset === vice.backendPreset && presetColorMatches(theme.colors, vice) >= 8) return vice.id
   const found = PALETTE_PRESETS.find(
-    preset => preset.id !== 'ink' && preset.backendPreset === theme.preset,
+    preset => preset.id !== 'ink' && preset.id !== 'vice' && preset.backendPreset === theme.preset,
   )
   return found ? found.id : 'ember'
 }
 
 export function hasCustomTokenOverrides(theme: Theme): boolean {
   const active = detectActivePreset(theme)
-  if (active === 'ink') return false
+  if (matchesPresetColors(theme.colors, getPreset(active))) return false
   return Object.keys(theme.colors).length > 0
 }
 
 export function buildThemeForPreset(id: PresetId): Theme {
   const preset = getPreset(id)
-  if (id === 'ink') {
+  if (id === 'ink' || id === 'vice') {
     return {
       preset: preset.backendPreset,
       colors: { ...preset.tokens },
@@ -271,5 +309,5 @@ export function formatCssTokensSnippet(theme: Theme): string {
   const active = getPreset(detectActivePreset(theme))
   const resolved = resolveEffectiveTokens(theme)
   const lines = THEME_TOKENS.map(({ key }) => `  --${key}: ${resolved[key]};`)
-  return `/* VODKA Launcher — ${active.name} Palette */\n:root {\n  color-scheme: ${active.scheme};\n${lines.join('\n')}\n}\n`
+  return `/* NOVA Launcher — ${active.name} Palette */\n:root {\n  color-scheme: ${active.scheme};\n${lines.join('\n')}\n}\n`
 }
